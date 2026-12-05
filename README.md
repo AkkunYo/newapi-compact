@@ -8,6 +8,8 @@
 
 从 [GitHub Releases](https://github.com/AkkunYo/xingchi4newapi/releases/latest) 下载 `plugin.js`。在同一目录下载 `SHA256SUMS` 后可运行 `shasum -a 256 -c SHA256SUMS` 核对文件。
 
+v0.2.2 修复 New API v1.0.0-rc.52 在渠道提供商选择和模型配置中遇到空模型元数据时的页面异常。插件声明已验证的 `gpt-6.1-sol` 作为默认模型，获取模型时通过星驰 `/v1/models` 返回账号实际可用的列表。安装后刷新管理页。
+
 1. 在星驰面板确认 API Key 已绑定可用分组。可访问模型和客户端种类由星驰分组决定。
 2. 在 New API 的插件管理页上传本目录的 `plugin.js`，启用 **星驰 Xingchi**（`akkunyo-xingchi`）。如宿主的渠道插件总开关关闭，先开启。已验证的宿主为官方 **v1.0.0-rc.52**。
 3. 创建类型为 **插件渠道（61）** 的渠道，选择此插件，保留默认地址 `https://api.xingchiapi.com/v1`，在渠道 Key 字段填写星驰 API Key。获取并启用账号实际可用的模型，然后按 New API 的规则设置分组和价格。

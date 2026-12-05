@@ -40,6 +40,15 @@ func loadXingchi(t *testing.T) *jsplugin.LoadedPlugin {
 	return p
 }
 
+func TestXingchiConsoleModelList(t *testing.T) {
+	p := loadXingchi(t)
+	// rc.52 serializes an empty model list as null. Its channel picker and
+	// model configuration dialog require an array, including after cloning.
+	models, err := json.Marshal(p.Meta.Clone().Models)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(models), "["), "console models must serialize as an array, got %s", models)
+}
+
 func TestXingchiReminder(t *testing.T) {
 	p := loadXingchi(t)
 	config, err := p.ValidateConfig(json.RawMessage(`{"autoCompact":false}`))

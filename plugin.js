@@ -6,10 +6,13 @@ export const meta = {
   apiVersion: 1,
   key: "akkunyo-xingchi",
   name: "星驰 Xingchi",
-  version: "0.2.1",
+  version: "0.2.2",
   author: {name: "AkkunYo"},
   description: {en: "Xingchi Responses with local history compaction", zh: "星驰 Responses 渠道与本地自动压缩"},
   baseUrl: api,
+  // rc.52's channel editor requires a nonempty fallback model list.
+  // Fetching models uses the account's /v1/models route below.
+  models: ["gpt-6.1-sol"],
   keyHint: {en: "Xingchi API key", zh: "填写已绑定可用分组的星驰 API Key"},
   relay: [
     {incoming_path: responses, upstream_path: api + "/responses"},
