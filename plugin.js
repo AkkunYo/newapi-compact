@@ -6,7 +6,7 @@ export const meta = {
   apiVersion: 1,
   key: "akkunyo-xingchi",
   name: "星驰 Xingchi",
-  version: "0.2.0",
+  version: "0.2.1",
   author: {name: "AkkunYo"},
   description: {en: "Xingchi Responses with local history compaction", zh: "星驰 Responses 渠道与本地自动压缩"},
   baseUrl: api,
@@ -219,7 +219,8 @@ function compactHistory(input, limit) {
 }
 
 export function ingress(ctx, req) {
-  if (!ctx.channel || ctx.channel.type !== 61 || ctx.path !== responses) return {action: "continue"};
+  if (!ctx.channel || (ctx.channel.type !== 61 && ctx.channel.type !== 59) ||
+      ctx.path !== responses) return {action: "continue"};
   const body = req.body;
   if (!body || !Array.isArray(body.input) || !body.input.length ||
       body.previous_response_id || body.conversation || isCompacting(body, body.input)) {

@@ -161,6 +161,45 @@ func TestXingchiAutomaticCompaction(t *testing.T) {
 	xingchiIngress(t, p, path, map[string]any{"input": append(input, map[string]any{"type": "compaction_trigger"})}, false)
 }
 
+func TestXingchiCodexChannelCompaction(t *testing.T) {
+	p := loadXingchi(t)
+	for _, channelType := range []int{59, 61} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("channel=%d/stream=%v", channelType, stream), func(t *testing.T) {
+				input := xingchiHistory(106, "codex-channel")
+				raw, err := json.Marshal(map[string]any{"model": "fixture", "input": input, "stream": stream})
+				require.NoError(t, err)
+				config, err := p.ValidateConfig(nil)
+				require.NoError(t, err)
+				ctx := jsplugin.TransformContext{Stage: "ingress", Format: "openai_responses",
+					Path: "/v1/responses", Channel: &jsplugin.TransformChannel{ID: 34, Type: channelType}, Config: config}
+				result, err := p.CallTransform(context.Background(), ctx, jsplugin.TransformRequest{Body: raw})
+				require.NoError(t, err)
+				require.Equal(t, "continue", result.Action)
+				effects, err := requestpatch.DecodeTransformEffects(result.Effects, requestpatch.EffectJSONPatch)
+				require.NoError(t, err)
+				require.Len(t, effects, 1)
+				patched, _, err := requestpatch.Apply(raw, nil, effects, nil)
+				require.NoError(t, err)
+				var sent struct {
+					Model  string
+					Stream bool
+					Input  []map[string]any
+				}
+				require.NoError(t, json.Unmarshal(patched, &sent))
+				require.Equal(t, "fixture", sent.Model)
+				require.Equal(t, stream, sent.Stream)
+				require.Less(t, len(sent.Input), 95)
+				require.Equal(t, input[len(input)-1], sent.Input[len(sent.Input)-1])
+				ctx.Config = json.RawMessage(`{"roundLimit":95,"autoCompact":false}`)
+				result, err = p.CallTransform(context.Background(), ctx, jsplugin.TransformRequest{Body: raw})
+				require.NoError(t, err)
+				require.Equal(t, "reject", result.Action)
+			})
+		}
+	}
+}
+
 func TestXingchiPreservesStructuredItems(t *testing.T) {
 	p := loadXingchi(t)
 	input := xingchiHistory(106, "structured")

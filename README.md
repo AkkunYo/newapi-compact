@@ -4,6 +4,8 @@
 
 ## 安装
 
+已有星驰 **Codex 渠道（类型 59）** 可使用 v0.2.1 及以上版本，在请求插件设置中启用此插件实例并绑定到该星驰渠道，即可对 `/v1/responses` 自动压缩。实例的全局开关保持关闭、分组为空，以便只应用于绑定的星驰渠道。
+
 从 [GitHub Releases](https://github.com/AkkunYo/xingchi4newapi/releases/latest) 下载 `plugin.js`。在同一目录下载 `SHA256SUMS` 后可运行 `shasum -a 256 -c SHA256SUMS` 核对文件。
 
 1. 在星驰面板确认 API Key 已绑定可用分组。可访问模型和客户端种类由星驰分组决定。
@@ -39,6 +41,8 @@ new-api plugin lint plugin.js
 bash test/host.sh /path/to/new-api-v1.0.0-rc.52
 ```
 
-第二条命令需要对应版本的宿主源码、Go 工具链和 jq。测试通过 Go overlay 将用例载入宿主，使用模拟上游响应和测试 Key 检查普通及流式请求、用量、模型列表、压缩路由和阈值。未使用真实账号测试。
+第二条命令需要对应版本的宿主源码、Go 工具链和 jq。测试通过 Go overlay 将用例载入宿主，使用模拟上游响应和测试 Key 检查普通及流式请求、用量、模型列表、压缩路由和阈值，覆盖 Codex 渠道（59）与插件渠道（61）。
+
+v0.2.1 已在 New API v1.0.0-rc.52 的正式 Codex 渠道使用真实星驰账号验证。106 轮测试历史经插件改写为 27 个输入条目，普通与流式请求均完成并正确保留首轮约定的标记。不同分组的客户端准入仍由星驰控制。
 
 协议和计数行为参考 [Magpie 星驰渠道](https://github.com/YuNINIya/magpie-xingchi) 和 [Magpie 95 轮提醒](https://github.com/linxiazhixi/magpie-save-xingchi-api-95)。
