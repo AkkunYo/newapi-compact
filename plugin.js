@@ -5,7 +5,7 @@ export const meta = {
   apiVersion: 1,
   key: "akkunyo-compact",
   name: {en: "Auto Compact", zh: "自动压缩"},
-  version: "0.4.0",
+  version: "0.4.1",
   author: {name: "AkkunYo"},
   description: {en: "Local Responses history compaction for all requests or selected channels", zh: "本地自动压缩 Responses 历史，支持全局启用或指定渠道绑定"},
   configSchema: {
@@ -233,4 +233,13 @@ export function ingress(ctx, req) {
     message: "当前请求预计第 " + round + " 轮，已达到 " + limit +
       " 轮提醒阈值。请使用 /compact 压缩后继续，或用 /new 新开对话。",
   };
+}
+
+export function outbound(ctx, req) {
+  // A provider route has converted the chat body by this stage. Global
+  // ingress saw the original chat protocol, so compact its Responses history now.
+  if (ctx.path === "/v1/chat/completions" && ctx.format === "openai_responses") {
+    return ingress({...ctx, path: responses}, req);
+  }
+  return {action: "continue"};
 }

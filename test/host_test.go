@@ -301,3 +301,49 @@ func TestCompactorGlobalAndChannelSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactorConvertedChatAfterIngress(t *testing.T) {
+	source, err := os.ReadFile(os.Getenv("COMPACTOR_PLUGIN"))
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(string(source), jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	previous, err := common.Marshal(request_plugin_setting.GetInstances())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(previous)}))
+	})
+	for _, global := range []bool{false, true} {
+		t.Run(fmt.Sprintf("global=%v", global), func(t *testing.T) {
+			instances, err := common.Marshal([]request_plugin_setting.Instance{{
+				ID: "rp_converted", Plugin: plugin.Meta.Key, Enabled: true, Global: global,
+				Config: json.RawMessage(`{"autoCompact":true,"roundLimit":95}`),
+			}})
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(instances)}))
+			plan := NewPlan()
+			clientBody := []byte(`{"model":"fixture","stream":true,"messages":[{"role":"user","content":"Continue"}]}`)
+			early := plan.Run(context.Background(), Call{Stage: StageIngress, Format: "openai", Path: "/v1/chat/completions", Model: "fixture", Body: clientBody})
+			require.Nil(t, early.Failed)
+			require.Equal(t, clientBody, early.Body)
+			converted, err := common.Marshal(map[string]any{"model": "fixture", "stream": true, "input": compactorHistory(106, "converted-chat")})
+			require.NoError(t, err)
+			call := Call{Stage: StageOutbound, Format: "openai_responses", Path: "/v1/chat/completions", Model: "fixture", Body: converted,
+				Channel: &jsplugin.TransformChannel{ID: 45, Type: 61}, Bound: []string{"rp_converted"}}
+			result := plan.Run(context.Background(), call)
+			require.Nil(t, result.Failed)
+			require.Nil(t, result.Rejected)
+			require.NotEqual(t, string(converted), string(result.Body))
+			var sent struct {
+				Model  string
+				Stream bool
+				Input  []map[string]any
+			}
+			require.NoError(t, common.Unmarshal(result.Body, &sent))
+			require.Equal(t, "fixture", sent.Model)
+			require.True(t, sent.Stream)
+			require.Less(t, len(sent.Input), 95)
+			require.Contains(t, string(result.Body), "converted-chat latest question")
+		})
+	}
+}

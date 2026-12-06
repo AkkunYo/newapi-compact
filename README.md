@@ -2,11 +2,11 @@
 
 面向 New API 的 OpenAI Responses 请求处理插件。默认在预计第 95 轮自动摘录较早历史，保留首条与最新用户消息、近期原文和需要完整保留的结构化内容，让用户在原对话里继续使用。摘录在网关本地完成，无需配置摘要服务或支付额外的模型调用费用。
 
-支持在启用实例时选择**全部请求**，也支持选择**添加它的渠道**，再到渠道的请求插件设置中选择本插件。适用于使用 `/v1/responses` 的各类渠道，模型和上游地址由渠道配置决定。普通与流式请求都可自动处理。
+支持在启用实例时选择**全部请求**，也支持选择**添加它的渠道**，再到渠道的请求插件设置中选择本插件。适用于使用 `/v1/responses` 的各类渠道，也支持由宿主转换为 Responses 的 Chat Completions 请求，模型和上游地址由渠道配置决定。普通与流式请求都可自动处理。
 
 ## 安装与作用范围
 
-从 [GitHub Releases](https://github.com/AkkunYo/newapi-compact/releases/latest) 下载 `plugin.js` 或完整包 `newapi-compact_0.4.0.zip`。插件内部标识为 `akkunyo-compact`。下载 `SHA256SUMS` 后，可在同目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing` 校验已下载的文件。已验证宿主为官方 **New API v1.0.0-rc.52**。
+从 [GitHub Releases](https://github.com/AkkunYo/newapi-compact/releases/latest) 下载 `plugin.js` 或完整包 `newapi-compact_0.4.1.zip`。插件内部标识为 `akkunyo-compact`。下载 `SHA256SUMS` 后，可在同目录运行 `shasum -a 256 -c SHA256SUMS --ignore-missing` 校验已下载的文件。已验证宿主为官方 **New API v1.0.0-rc.52**。
 
 1. 在插件管理页上传 `plugin.js`，启用 **自动压缩 / Auto Compact**。
 2. 在「请求插件」设置中创建并启用该插件的实例。实例名可填写「自动压缩」，保留「自动压缩较早的对话历史」开启，轮数默认 95，可设置为 2–100。
@@ -22,6 +22,8 @@
 客户端使用 OpenAI Responses 协议，Base URL 填 `https://你的-New-API-域名/v1`，并发送完整历史。配置的轮数是对历史模型步骤的估算，默认 95 适用于上限约 100 轮的上游。更低上限的上游可相应调低阈值。
 
 ## 从旧版升级
+
+v0.4.1 增加 Chat Completions 转换为 Responses 后的自动压缩，支持与 [自动 Responses](https://github.com/AkkunYo/newapi-responses) 配合使用。从 v0.4.0 升级时，上传并启用 v0.4.1 即可沿用已有实例和绑定。
 
 v0.4.0 统一使用「自动压缩 / Auto Compact」、仓库名 `newapi-compact` 和内部标识 `akkunyo-compact`。内部标识已更换，New API 会将其识别为一个新插件，升级时需要迁移已有请求实例。
 
@@ -47,7 +49,7 @@ v0.4.0 统一使用「自动压缩 / Auto Compact」、仓库名 `newapi-compact
 
 这是有损摘录。需要精确引用较早的日志、代码或工具结果时，可在当前消息中重新附上相关原文。保留内容仍达到阈值，或管理员关闭自动压缩时，插件返回 HTTP 400，提示使用 `/compact` 或 `/new`。少量超长消息仍可能达到模型的 token 上限。
 
-专用 `/v1/responses/compact` 和可识别的 Codex 压缩请求会放行。远端压缩由上游处理。带有 `previous_response_id` 或 `conversation` 的增量请求会跳过历史压缩。Chat Completions、Claude Messages 等其他协议由宿主按原配置处理。渠道绑定模式需要宿主能够读取并改写请求体，请使用普通 JSON 转发模式。
+专用 `/v1/responses/compact` 和可识别的 Codex 压缩请求会放行。远端压缩由上游处理。带有 `previous_response_id` 或 `conversation` 的增量请求会跳过历史压缩。Chat Completions 转换为 Responses 后，在发往上游的阶段执行压缩。直接转发的 Chat Completions、Claude Messages 等协议由宿主按渠道配置处理。渠道绑定模式需要宿主能够读取并改写请求体，请使用普通 JSON 转发模式。
 
 ## 验证
 
@@ -56,7 +58,7 @@ new-api plugin lint plugin.js
 bash test/host.sh /path/to/new-api-v1.0.0-rc.52
 ```
 
-宿主测试需要对应版本源码、Go 工具链和 jq，通过 Go overlay 加载用例。覆盖全局模式、渠道绑定、未绑定渠道、禁用实例、模型筛选、重复绑定、不同渠道类型、原生压缩请求、结构化内容保护以及普通和流式请求。
+宿主测试需要对应版本源码、Go 工具链和 jq，通过 Go overlay 加载用例。覆盖全局模式、渠道绑定、未绑定渠道、禁用实例、模型筛选、重复绑定、不同渠道类型、原生压缩请求、结构化内容保护、普通和流式请求，以及 Chat 转换为 Responses 后的压缩。
 
 已在多个正式渠道验证过自动压缩。包含 105 次历史模型回复的测试请求，从 211 个输入条目压缩为 27 个，普通与流式请求均成功，且正确返回首条消息中的验证标记。
 
