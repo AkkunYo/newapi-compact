@@ -1,30 +1,20 @@
-const api = "https://api.xingchiapi.com/v1";
 const responses = "/v1/responses";
 const checkpoint = "You are performing a CONTEXT CHECKPOINT COMPACTION.";
 
 export const meta = {
   apiVersion: 1,
+  // Keep the key so existing request instances and channel bindings upgrade together.
   key: "akkunyo-xingchi",
-  name: "星驰 Xingchi",
-  version: "0.2.2",
+  name: {en: "Conversation Compactor", zh: "长对话自动压缩"},
+  version: "0.3.0",
   author: {name: "AkkunYo"},
-  description: {en: "Xingchi Responses with local history compaction", zh: "星驰 Responses 渠道与本地自动压缩"},
-  baseUrl: api,
-  // rc.52's channel editor requires a nonempty fallback model list.
-  // Fetching models uses the account's /v1/models route below.
-  models: ["gpt-6.1-sol"],
-  keyHint: {en: "Xingchi API key", zh: "填写已绑定可用分组的星驰 API Key"},
-  relay: [
-    {incoming_path: responses, upstream_path: api + "/responses"},
-    {incoming_path: responses + "/compact", upstream_path: api + "/responses/compact"},
-    {incoming_path: "/v1/models", upstream_path: api + "/models"},
-  ],
+  description: {en: "Local Responses history compaction for all requests or selected channels", zh: "本地自动压缩 Responses 历史，支持全局启用或指定渠道绑定"},
   configSchema: {
     type: "object",
     properties: {
       roundLimit: {
         type: "integer", minimum: 2, maximum: 100, default: 95,
-        title: {en: "Round threshold", zh: "启动长对话处理的轮数"},
+        title: {en: "Compaction round threshold", zh: "启动自动压缩的轮数"},
       },
       autoCompact: {
         type: "boolean", default: true,
@@ -222,8 +212,9 @@ function compactHistory(input, limit) {
 }
 
 export function ingress(ctx, req) {
-  if (!ctx.channel || (ctx.channel.type !== 61 && ctx.channel.type !== 59) ||
-      ctx.path !== responses) return {action: "continue"};
+  // Global instances run before channel selection. The host selects instances
+  // by their global/group settings and each channel's request_plugins binding.
+  if (ctx.path !== responses || ctx.format !== "openai_responses") return {action: "continue"};
   const body = req.body;
   if (!body || !Array.isArray(body.input) || !body.input.length ||
       body.previous_response_id || body.conversation || isCompacting(body, body.input)) {
@@ -240,7 +231,7 @@ export function ingress(ctx, req) {
   }
   return {
     action: "reject", code: "context_length_exceeded",
-    message: "星驰当前请求预计第 " + round + " 轮，已达到 " + limit +
+    message: "当前请求预计第 " + round + " 轮，已达到 " + limit +
       " 轮提醒阈值。请使用 /compact 压缩后继续，或用 /new 新开对话。",
   };
 }

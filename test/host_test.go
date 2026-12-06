@@ -1,56 +1,43 @@
-package providerplugin
+package requestplugin
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
-	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/QuantumNous/new-api/service"
-	"github.com/gin-gonic/gin"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/stretchr/testify/require"
 )
 
-type xingchiTransport func(*http.Request) (*http.Response, error)
-
-func (transport xingchiTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return transport(r)
-}
-
-func loadXingchi(t *testing.T) *jsplugin.LoadedPlugin {
+func loadCompactor(t *testing.T) *jsplugin.LoadedPlugin {
 	t.Helper()
-	source, err := os.ReadFile(os.Getenv("XINGCHI_PLUGIN"))
+	source, err := os.ReadFile(os.Getenv("COMPACTOR_PLUGIN"))
 	require.NoError(t, err)
 	p, err := jsplugin.CompilePlugin(string(source), jsplugin.Options{})
 	require.NoError(t, err)
 	return p
 }
 
-func TestXingchiConsoleModelList(t *testing.T) {
-	p := loadXingchi(t)
-	// rc.52 serializes an empty model list as null. Its channel picker and
-	// model configuration dialog require an array, including after cloning.
-	models, err := json.Marshal(p.Meta.Clone().Models)
-	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(string(models), "["), "console models must serialize as an array, got %s", models)
+func TestCompactorRequestOnlyMetadata(t *testing.T) {
+	p := loadCompactor(t)
+	require.True(t, p.Meta.HasTransformPart())
+	require.False(t, p.Meta.HasProviderPart())
+	require.Empty(t, p.Meta.BaseURL)
+	require.Empty(t, p.Meta.Models)
+	require.Nil(t, p.Meta.Scope)
+	// Existing request instances must still resolve the uploaded plugin.
+	require.Equal(t, "akkunyo-xingchi", p.Meta.Key)
 }
 
-func TestXingchiReminder(t *testing.T) {
-	p := loadXingchi(t)
+func TestCompactorReminder(t *testing.T) {
+	p := loadCompactor(t)
 	config, err := p.ValidateConfig(json.RawMessage(`{"autoCompact":false}`))
 	require.NoError(t, err)
 	ctx := jsplugin.TransformContext{Stage: "ingress", Format: "openai_responses",
@@ -98,10 +85,10 @@ func TestXingchiReminder(t *testing.T) {
 	}
 	run(path, map[string]any{"input": input}, "reject")
 	ctx.Channel.Type = 1
-	run(path, body, "continue")
+	run(path, body, "reject")
 }
 
-func xingchiHistory(round int, session string) []map[string]any {
+func compactorHistory(round int, session string) []map[string]any {
 	input := []map[string]any{{"role": "developer", "content": "Always preserve model instructions."}}
 	for i := 1; i < round; i++ {
 		input = append(input,
@@ -113,7 +100,7 @@ func xingchiHistory(round int, session string) []map[string]any {
 }
 
 // Apply the same JSON Patch decoder and implementation that the host uses for ingress.
-func xingchiIngress(t *testing.T, p *jsplugin.LoadedPlugin, path string, body map[string]any, wantPatch bool) []byte {
+func compactorIngress(t *testing.T, p *jsplugin.LoadedPlugin, path string, body map[string]any, wantPatch bool) []byte {
 	t.Helper()
 	ctx := jsplugin.TransformContext{Stage: "ingress", Format: "openai_responses", Path: path,
 		Channel: &jsplugin.TransformChannel{ID: 1, Type: 61}}
@@ -143,14 +130,14 @@ func xingchiIngress(t *testing.T, p *jsplugin.LoadedPlugin, path string, body ma
 	return patched
 }
 
-func TestXingchiAutomaticCompaction(t *testing.T) {
-	p := loadXingchi(t)
+func TestCompactorAutomaticCompaction(t *testing.T) {
+	p := loadCompactor(t)
 	const path = "/v1/responses"
-	body := map[string]any{"input": xingchiHistory(94, "session-one")}
-	xingchiIngress(t, p, path, body, false)
-	input := xingchiHistory(95, "session-one")
+	body := map[string]any{"input": compactorHistory(94, "session-one")}
+	compactorIngress(t, p, path, body, false)
+	input := compactorHistory(95, "session-one")
 	body["input"] = input
-	raw := xingchiIngress(t, p, path, body, true)
+	raw := compactorIngress(t, p, path, body, true)
 	var sent struct{ Input []map[string]any }
 	require.NoError(t, json.Unmarshal(raw, &sent))
 	require.Contains(t, sent.Input, input[0])
@@ -160,22 +147,22 @@ func TestXingchiAutomaticCompaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Less(t, len(raw), len(original))
 	require.Contains(t, string(raw), "session-one")
-	second := xingchiIngress(t, p, path, map[string]any{"input": xingchiHistory(130, "session-two")}, true)
+	second := compactorIngress(t, p, path, map[string]any{"input": compactorHistory(130, "session-two")}, true)
 	require.NotContains(t, string(second), "session-one")
-	require.Equal(t, raw, xingchiIngress(t, p, path, body, true))
-	xingchiIngress(t, p, path, map[string]any{"input": sent.Input}, false)
-	xingchiIngress(t, p, path+"/compact", body, false)
-	xingchiIngress(t, p, path, map[string]any{"input": input, "previous_response_id": "resp_0"}, false)
-	xingchiIngress(t, p, path, map[string]any{"input": input, "conversation": "conv_0"}, false)
-	xingchiIngress(t, p, path, map[string]any{"input": append(input, map[string]any{"type": "compaction_trigger"})}, false)
+	require.Equal(t, raw, compactorIngress(t, p, path, body, true))
+	compactorIngress(t, p, path, map[string]any{"input": sent.Input}, false)
+	compactorIngress(t, p, path+"/compact", body, false)
+	compactorIngress(t, p, path, map[string]any{"input": input, "previous_response_id": "resp_0"}, false)
+	compactorIngress(t, p, path, map[string]any{"input": input, "conversation": "conv_0"}, false)
+	compactorIngress(t, p, path, map[string]any{"input": append(input, map[string]any{"type": "compaction_trigger"})}, false)
 }
 
-func TestXingchiCodexChannelCompaction(t *testing.T) {
-	p := loadXingchi(t)
-	for _, channelType := range []int{59, 61} {
+func TestCompactorResponsesAcrossChannelTypes(t *testing.T) {
+	p := loadCompactor(t)
+	for _, channelType := range []int{1, 59, 60, 61} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("channel=%d/stream=%v", channelType, stream), func(t *testing.T) {
-				input := xingchiHistory(106, "codex-channel")
+				input := compactorHistory(106, "codex-channel")
 				raw, err := json.Marshal(map[string]any{"model": "fixture", "input": input, "stream": stream})
 				require.NoError(t, err)
 				config, err := p.ValidateConfig(nil)
@@ -209,9 +196,9 @@ func TestXingchiCodexChannelCompaction(t *testing.T) {
 	}
 }
 
-func TestXingchiPreservesStructuredItems(t *testing.T) {
-	p := loadXingchi(t)
-	input := xingchiHistory(106, "structured")
+func TestCompactorPreservesStructuredItems(t *testing.T) {
+	p := loadCompactor(t)
+	input := compactorHistory(106, "structured")
 	input[4] = map[string]any{"type": "vendor_extension", "id": "opaque", "metadata": map[string]any{"state": "persist"}}
 	input[5] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "file_id": "image_42"}}}
 	input[6] = map[string]any{"role": "assistant", "id": "referenced", "content": "exact historical reply"}
@@ -221,7 +208,7 @@ func TestXingchiPreservesStructuredItems(t *testing.T) {
 	output := map[string]any{"type": "function_call_output", "call_id": "cross", "output": "result"}
 	input[len(input)-25], input[len(input)-24] = call, output
 	input[len(input)-2] = map[string]any{"type": "item_reference", "id": "referenced"}
-	raw := xingchiIngress(t, p, "/v1/responses", map[string]any{"input": input}, true)
+	raw := compactorIngress(t, p, "/v1/responses", map[string]any{"input": input}, true)
 	var sent struct{ Input []map[string]any }
 	require.NoError(t, json.Unmarshal(raw, &sent))
 	for _, item := range input[4:9] {
@@ -230,8 +217,8 @@ func TestXingchiPreservesStructuredItems(t *testing.T) {
 	require.Equal(t, input[len(input)-25:], sent.Input[len(sent.Input)-25:])
 }
 
-func TestXingchiCannotCondenseImages(t *testing.T) {
-	p := loadXingchi(t)
+func TestCompactorCannotCondenseImages(t *testing.T) {
+	p := loadCompactor(t)
 	var input []map[string]any
 	for i := 0; i < 95; i++ {
 		input = append(input, map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "file_id": fmt.Sprintf("file_%d", i)}}})
@@ -246,98 +233,72 @@ func TestXingchiCannotCondenseImages(t *testing.T) {
 	require.Empty(t, result.Effects)
 }
 
-func TestXingchiNativeRelay(t *testing.T) {
-	p := loadXingchi(t)
-	const root = "https://api.xingchiapi.com/v1"
-	usage := `{"input_tokens":8,"output_tokens":3,"total_tokens":11}`
-	completion := `{"id":"resp_1","object":"response","model":"fixture","status":"completed","output":[],"usage":` + usage + `}`
-	config := p.Meta.ChannelRelayConfig(nil, nil)
-	service.InitHttpClient()
-	client := service.GetHttpClient()
-	original := client.Transport
-	t.Cleanup(func() { client.Transport = original })
-	timeout := constant.StreamingTimeout
-	constant.StreamingTimeout = 15
-	t.Cleanup(func() { constant.StreamingTimeout = timeout })
-	for _, test := range []struct {
-		path               string
-		stream             bool
-		mode               int
-		contentType, reply string
+func TestCompactorGlobalAndChannelSelection(t *testing.T) {
+	source, err := os.ReadFile(os.Getenv("COMPACTOR_PLUGIN"))
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(string(source), jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	previous, err := common.Marshal(request_plugin_setting.GetInstances())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(previous)}))
+	})
+	for _, tc := range []struct {
+		name                   string
+		global, bound, enabled bool
+		format, path           string
+		models                 []string
+		wantEarly, wantLate    bool
 	}{
-		{"/v1/responses", false, relayconstant.RelayModeResponses, "application/json", completion},
-		{"/v1/responses", true, relayconstant.RelayModeResponses, "text/event-stream", "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + completion + "}\n\n"},
-		{"/v1/responses/compact", false, relayconstant.RelayModeResponsesCompact, "application/json", `{"object":"response.compaction","id":"cmp_1","output":[{"type":"compaction","encrypted_content":"fixture"}],"usage":` + usage + `}`},
+		{"global_before_channel_selection", true, false, true, "openai_responses", "/v1/responses", nil, true, false},
+		{"channel_binding", false, true, true, "openai_responses", "/v1/responses", nil, false, true},
+		{"unbound_channel", false, false, true, "openai_responses", "/v1/responses", nil, false, false},
+		{"global_and_bound_once", true, true, true, "openai_responses", "/v1/responses", nil, true, false},
+		{"disabled", true, true, false, "openai_responses", "/v1/responses", nil, false, false},
+		{"other_protocol", true, true, true, "openai", "/v1/chat/completions", nil, false, false},
+		{"converted_responses_body", false, true, true, "anthropic", "/v1/responses", nil, false, false},
+		{"native_compact", true, true, true, "openai_responses", "/v1/responses/compact", nil, false, false},
+		{"model_filter", true, true, true, "openai_responses", "/v1/responses", []string{"other-model"}, false, false},
 	} {
-		t.Run(fmt.Sprintf("%s/stream=%v", test.path, test.stream), func(t *testing.T) {
-			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIResponses, RelayMode: test.mode, RequestURLPath: test.path,
-				OriginModelName: "fixture", IsStream: test.stream, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: 61,
-					ChannelBaseUrl: root, ApiKey: "fixture-key", UpstreamModelName: "fixture", HeadersOverride: map[string]any{"User-Agent": "{client_header:User-Agent}"},
-					ChannelOtherSettings: dto.ChannelOtherSettings{AdvancedCustom: config}}}
-			out := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(out)
-			c.Request = httptest.NewRequest("POST", test.path, nil)
-			c.Request.Header.Set("User-Agent", "fixture-real-client")
-			common.SetContextKey(c, constant.ContextKeyProviderPlugin, jsplugin.PinnedPlugin{Plugin: p})
-			a := &Adaptor{}
-			a.Init(info)
-			var dtoReq dto.OpenAIResponsesRequest
-			input := xingchiHistory(95, "relay")
-			tail := []map[string]any{
-				{"type": "function_call", "name": "read_status", "arguments": "{}", "call_id": "a"},
-				{"type": "function_call_output", "call_id": "a", "output": "done"},
-				{"role": "user", "content": []any{map[string]any{"type": "input_image", "image_url": "https://fixture.invalid/test.png"}, map[string]any{"type": "input_text", "text": "What do you see?"}}},
+		t.Run(tc.name, func(t *testing.T) {
+			instances, err := common.Marshal([]request_plugin_setting.Instance{{
+				ID: "rp_existing", Name: "Long conversation compaction", Plugin: plugin.Meta.Key,
+				Enabled: tc.enabled, Global: tc.global, Models: tc.models,
+				Config: json.RawMessage(`{"autoCompact":true,"roundLimit":95}`),
+			}})
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(instances)}))
+			original, err := common.Marshal(map[string]any{"model": "fixture", "input": compactorHistory(106, tc.name), "stream": true})
+			require.NoError(t, err)
+			plan := NewPlan()
+			call := Call{Stage: StageIngress, Format: tc.format, Path: tc.path, Model: "fixture", Group: "admin", Body: original}
+			early := plan.Run(context.Background(), call)
+			require.Nil(t, early.Failed)
+			require.Nil(t, early.Rejected)
+			require.Equal(t, tc.wantEarly, string(early.Body) != string(original))
+			call.Late, call.Body = true, early.Body
+			call.Channel = &jsplugin.TransformChannel{ID: 45, Type: 59}
+			if tc.bound {
+				call.Bound = []string{"rp_existing"}
 			}
-			body := map[string]any{"model": "fixture", "input": append(input, tail...), "instructions": "Use the fixture instructions.", "store": false, "stream": test.stream}
-			raw := xingchiIngress(t, p, test.path, body, test.mode == relayconstant.RelayModeResponses)
-			require.NoError(t, json.Unmarshal(raw, &dtoReq))
-			converted, err := a.ConvertOpenAIResponsesRequest(c, info, dtoReq)
-			require.NoError(t, err)
-			wire, err := json.Marshal(converted)
-			require.NoError(t, err)
-			calls := 0
-			client.Transport = xingchiTransport(func(r *http.Request) (*http.Response, error) {
-				calls++
-				require.Equal(t, "https://api.xingchiapi.com"+test.path, r.URL.String())
-				require.Equal(t, "Bearer fixture-key", r.Header.Get("Authorization"))
-				require.Equal(t, "fixture-real-client", r.UserAgent())
-				data, err := io.ReadAll(r.Body)
-				require.NoError(t, err)
-				require.Contains(t, string(data), `"call_id":"a"`)
-				require.Contains(t, string(data), `"store":false`)
+			late := plan.Run(context.Background(), call)
+			require.Nil(t, late.Failed)
+			require.Nil(t, late.Rejected)
+			require.Equal(t, tc.wantLate, string(late.Body) != string(early.Body))
+			if tc.wantEarly || tc.wantLate {
 				var sent struct {
-					Input        []map[string]any
-					Instructions string
-					Stream       bool
+					Model  string
+					Stream bool
+					Input  []map[string]any
 				}
-				require.NoError(t, json.Unmarshal(data, &sent))
-				require.Equal(t, body["instructions"], sent.Instructions)
-				require.Equal(t, test.stream, sent.Stream)
-				require.Equal(t, tail, sent.Input[len(sent.Input)-len(tail):])
-				if test.mode == relayconstant.RelayModeResponses {
-					require.Less(t, len(sent.Input), len(input))
-				}
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {test.contentType}}, Body: io.NopCloser(strings.NewReader(test.reply))}, nil
-			})
-			resp, err := a.DoRequest(c, info, bytes.NewReader(wire))
-			require.NoError(t, err)
-			usage, apiErr := a.DoResponse(c, resp.(*http.Response), info)
-			require.Nil(t, apiErr)
-			require.Equal(t, 11, usage.(*dto.Usage).TotalTokens)
-			require.Contains(t, out.Body.String(), "fixture")
-			require.Equal(t, 1, calls)
+				require.NoError(t, common.Unmarshal(late.Body, &sent))
+				require.Equal(t, "fixture", sent.Model)
+				require.True(t, sent.Stream)
+				require.Less(t, len(sent.Input), 95)
+				require.Contains(t, string(late.Body), tc.name+" latest question")
+				require.Len(t, append(early.Record, late.Record...), 1)
+			}
 		})
 	}
-	info := &relaycommon.RelayInfo{RequestURLPath: "/v1/models", ChannelMeta: &relaycommon.ChannelMeta{ChannelType: 61, ChannelBaseUrl: root, ApiKey: "fixture-key", ChannelOtherSettings: dto.ChannelOtherSettings{AdvancedCustom: config}}}
-	const models = `{"object":"list","data":[{"id":"fixture","object":"model"}]}`
-	body, err := FetchModelList(context.Background(), p, info, ManagementClient{
-		Override: func(http.Header, string) error { return nil },
-		Send: func(r *http.Request) (*http.Response, error) {
-			require.Equal(t, root+"/models", r.URL.String())
-			require.Equal(t, "Bearer fixture-key", r.Header.Get("Authorization"))
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(models))}, nil
-		},
-	})
-	require.NoError(t, err)
-	require.JSONEq(t, models, string(body))
 }
