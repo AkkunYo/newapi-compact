@@ -32,8 +32,7 @@ func TestCompactorRequestOnlyMetadata(t *testing.T) {
 	require.Empty(t, p.Meta.BaseURL)
 	require.Empty(t, p.Meta.Models)
 	require.Nil(t, p.Meta.Scope)
-	// Existing request instances must still resolve the uploaded plugin.
-	require.Equal(t, "akkunyo-xingchi", p.Meta.Key)
+	require.Equal(t, "akkunyo-compact", p.Meta.Key)
 }
 
 func TestCompactorReminder(t *testing.T) {

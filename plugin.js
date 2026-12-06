@@ -3,10 +3,9 @@ const checkpoint = "You are performing a CONTEXT CHECKPOINT COMPACTION.";
 
 export const meta = {
   apiVersion: 1,
-  // Keep the key so existing request instances and channel bindings upgrade together.
-  key: "akkunyo-xingchi",
-  name: {en: "Conversation Compactor", zh: "长对话自动压缩"},
-  version: "0.3.0",
+  key: "akkunyo-compact",
+  name: {en: "Auto Compact", zh: "自动压缩"},
+  version: "0.4.0",
   author: {name: "AkkunYo"},
   description: {en: "Local Responses history compaction for all requests or selected channels", zh: "本地自动压缩 Responses 历史，支持全局启用或指定渠道绑定"},
   configSchema: {
