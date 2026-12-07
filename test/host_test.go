@@ -156,6 +156,97 @@ func TestCompactorAutomaticCompaction(t *testing.T) {
 	compactorIngress(t, p, path, map[string]any{"input": append(input, map[string]any{"type": "compaction_trigger"})}, false)
 }
 
+func TestCompactorHistoricalToolResults(t *testing.T) {
+	p := loadCompactor(t)
+	for _, kind := range []string{"function_call", "custom_tool_call"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%v", kind, stream), func(t *testing.T) {
+				input := []map[string]any{{"role": "user", "content": "Remember the original task."}}
+				for i := 0; i < 163; i++ {
+					callID := fmt.Sprintf("call_%d", i)
+					call := map[string]any{"type": kind, "call_id": callID, "name": "fixture", "status": "completed"}
+					if kind == "function_call" {
+						call["arguments"] = "{}"
+					} else {
+						call["input"] = "fixture input"
+					}
+					input = append(input,
+						map[string]any{"type": "reasoning", "id": fmt.Sprintf("reason_%d", i)},
+						call,
+						map[string]any{"type": kind + "_output", "call_id": callID, "output": []any{
+							map[string]any{"type": "input_text", "text": fmt.Sprintf("Tool result %d", i)},
+						}},
+					)
+					if i%4 == 3 {
+						input = append(input, map[string]any{"role": "developer", "content": "Preserve the original task constraints."})
+					}
+				}
+				// Real histories can contain images and calls that are still awaiting a result.
+				image := input[3]
+				image["output"] = []any{
+					map[string]any{"type": "input_text", "text": "Screenshot result"},
+					map[string]any{"type": "input_image", "file_id": "screenshot"},
+				}
+				imageCall, imageReasoning := input[2], input[1]
+				pending := map[string]any{"type": kind, "call_id": "pending", "name": "await_result", "status": "in_progress"}
+				input = append(input, pending, map[string]any{"role": "user", "content": "Continue the original task."})
+				body := map[string]any{"model": "fixture", "stream": stream, "input": input}
+				raw := compactorIngress(t, p, "/v1/responses", body, true)
+				var sent struct {
+					Model  string
+					Stream bool
+					Input  []map[string]any
+				}
+				require.NoError(t, json.Unmarshal(raw, &sent))
+				require.Equal(t, "fixture", sent.Model)
+				require.Equal(t, stream, sent.Stream)
+				require.Less(t, len(sent.Input), len(input))
+				for _, retained := range []map[string]any{input[0], imageReasoning, imageCall, image, pending} {
+					require.Contains(t, sent.Input, retained)
+				}
+				require.Equal(t, input[len(input)-24:], sent.Input[len(sent.Input)-24:])
+				compactorIngress(t, p, "/v1/responses", map[string]any{"input": sent.Input}, false)
+			})
+		}
+	}
+}
+
+func TestCompactorToolOutputProtection(t *testing.T) {
+	p := loadCompactor(t)
+	for _, tc := range []struct {
+		name    string
+		output  any
+		protect bool
+	}{
+		{"string", "completed result", false},
+		{"text_array", []any{map[string]any{"type": "input_text", "text": "completed result"}}, false},
+		{"empty_array", []any{}, false},
+		{"image", []any{map[string]any{"type": "input_image", "file_id": "image"}}, true},
+		{"file", []any{map[string]any{"type": "input_file", "file_id": "file"}}, true},
+		{"unknown", []any{map[string]any{"type": "future_content", "text": "opaque"}}, true},
+		{"annotations", []any{map[string]any{"type": "input_text", "text": "cited", "annotations": []any{map[string]any{"type": "citation"}}}}, true},
+		{"missing_text", []any{map[string]any{"type": "input_text"}}, true},
+		{"null", []any{nil}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := compactorHistory(165, tc.name)
+			call := map[string]any{"type": "function_call", "call_id": "fixture_call", "name": "fixture", "arguments": "{}"}
+			output := map[string]any{"type": "function_call_output", "call_id": "fixture_call", "output": tc.output}
+			input[4], input[5] = call, output
+			raw := compactorIngress(t, p, "/v1/responses", map[string]any{"input": input}, true)
+			var sent struct{ Input []map[string]any }
+			require.NoError(t, json.Unmarshal(raw, &sent))
+			if tc.protect {
+				require.Contains(t, sent.Input, call)
+				require.Contains(t, sent.Input, output)
+			} else {
+				require.NotContains(t, sent.Input, call)
+				require.NotContains(t, sent.Input, output)
+			}
+		})
+	}
+}
+
 func TestCompactorResponsesAcrossChannelTypes(t *testing.T) {
 	p := loadCompactor(t)
 	for _, channelType := range []int{1, 59, 60, 61} {

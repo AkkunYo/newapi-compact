@@ -5,7 +5,7 @@ export const meta = {
   apiVersion: 1,
   key: "akkunyo-compact",
   name: {en: "Auto Compact", zh: "自动压缩"},
-  version: "0.4.1",
+  version: "0.4.2",
   author: {name: "AkkunYo"},
   description: {en: "Local Responses history compaction for all requests or selected channels", zh: "本地自动压缩 Responses 历史，支持全局启用或指定渠道绑定"},
   configSchema: {
@@ -90,6 +90,12 @@ function excerpt(item) {
   return clip(parts.join(" "), 240);
 }
 
+function isTextOutput(output) {
+  if (typeof output === "string") return true;
+  return Array.isArray(output) && output.every(part => part && part.type === "input_text" &&
+    typeof part.text === "string" && (!part.annotations || !part.annotations.length));
+}
+
 // Condense only a complete consecutive batch of calls and matching text results.
 // A batch crossing the retained suffix, referencing media, or awaiting a result stays native.
 function closedTools(input, start, end, protectedIds, occurrences) {
@@ -110,7 +116,7 @@ function closedTools(input, start, end, protectedIds, occurrences) {
   while (pending.size && pos < end) {
     const result = input[pos];
     if (!result || !pending.has(result.call_id) || pending.get(result.call_id) !== result.type ||
-        protectedIds.has(result.id) || typeof result.output !== "string" ||
+        protectedIds.has(result.id) || !isTextOutput(result.output) ||
         (result.status && result.status !== "completed")) return null;
     pending.delete(result.call_id);
     pos++;
