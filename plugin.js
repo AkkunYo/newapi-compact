@@ -370,7 +370,12 @@ function applyCompaction(ctx, input, config, round, limit) {
   const charLimit = config.charLimit ?? 160000;
   let output = input;
   if (round >= limit || (charLimit > 0 && before >= charLimit)) {
-    const keep = config.keepRecent ?? 24;
+    const recent = config.keepRecent ?? 24;
+    // Preserve the old safety margin at small round limits. A size-only merge
+    // can wait until the user sends another message to close the tool chain.
+    const keep = round >= limit
+      ? Math.min(recent, Math.max(1, Math.floor(limit / 3)))
+      : Math.max(recent, input.length - window.latestUser);
     const merged = compactHistory(input, window, keep);
     if (round >= limit) {
       if (!merged || countRound(merged) >= limit) return null;
@@ -382,14 +387,15 @@ function applyCompaction(ctx, input, config, round, limit) {
   output = shortenTools(ctx, output, output === input ? window : historyWindow(output), config);
   if (output === input) return {action: "continue"};
   const after = historyChars(output, window.start);
-  const saved = before ? Math.round((before - after) * 100 / before) : 0;
+  const delta = before ? Math.round((after - before) * 100 / before) : 0;
+  const change = before ? (delta > 0 ? "+" : "") + delta + "%" : "—";
   const items = input.length + " → " + output.length;
   const chars = before + " → " + after;
   return {
     action: "continue",
     notice: {
-      zh: "自动压缩 · 条目 " + items + "，文本字符 " + chars + "，减少 " + saved + "%",
-      en: "Auto Compact · items " + items + ", text characters " + chars + ", reduction " + saved + "%",
+      zh: "自动压缩 · 条目 " + items + "，文本字符 " + chars + "（" + change + "）",
+      en: "Auto Compact · items " + items + ", text characters " + chars + " (" + change + ")",
     },
     effects: [{type: "json.patch", ops: [{op: "replace", path: "/input", value: output}]}],
   };

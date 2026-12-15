@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -33,6 +35,66 @@ func TestCompactorRequestOnlyMetadata(t *testing.T) {
 	require.Empty(t, p.Meta.Models)
 	require.Nil(t, p.Meta.Scope)
 	require.Equal(t, "akkunyo-compact", p.Meta.Key)
+}
+
+func TestCompactorServiceAndUsageNotice(t *testing.T) {
+	source, err := os.ReadFile(os.Getenv("COMPACTOR_PLUGIN"))
+	require.NoError(t, err)
+	plugin, err := jsplugin.DefaultRegistry.Register(string(source), jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	previous, err := common.Marshal(request_plugin_setting.GetInstances())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(previous)}))
+	})
+	text := strings.Repeat("sample log ", 1600)
+	received := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if r.Method != "POST" || r.URL.Path != "/v1/compress" || json.NewDecoder(r.Body).Decode(&payload) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- payload
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"messages":[{"role":"tool","tool_call_id":"result_0","content":"compressed log"}]}`)
+	}))
+	defer server.Close()
+	body, err := common.Marshal(map[string]any{"model": "fixture", "input": []map[string]any{
+		{"role": "user", "content": "private task"},
+		{"type": "function_call", "call_id": "private_id", "name": "read", "arguments": "{}"},
+		{"type": "function_call_output", "call_id": "private_id", "output": text},
+		{"role": "user", "content": "latest"},
+	}})
+	require.NoError(t, err)
+	for _, url := range []string{"", server.URL + "/v1/compress"} {
+		cfg, err := common.Marshal(map[string]any{"headroomUrl": url})
+		require.NoError(t, err)
+		instances, err := common.Marshal([]request_plugin_setting.Instance{{
+			ID: "rp_tool", Plugin: plugin.Meta.Key, Enabled: true, Global: true, Config: cfg,
+		}})
+		require.NoError(t, err)
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: string(instances)}))
+		result := NewPlan().Run(context.Background(), Call{Stage: StageIngress, Format: "openai_responses",
+			Path: "/v1/responses", Model: "fixture", Body: body})
+		require.Nil(t, result.Failed)
+		require.Nil(t, result.Rejected)
+		require.Len(t, result.Record, 1)
+		require.Contains(t, result.Record[0].Notice["zh"], fmt.Sprint(len(text)+len("private task")+len("latest")))
+		require.NotContains(t, result.Record[0].Notice["zh"], "sample log")
+		require.Contains(t, string(result.Body), "private_id")
+		require.Contains(t, string(result.Body), "[auto-compact]")
+		if url == "" {
+			require.Empty(t, received)
+			require.Contains(t, string(result.Body), "sample log")
+		} else {
+			require.Contains(t, string(result.Body), "compressed log")
+			require.Len(t, received, 1)
+			payload := <-received
+			require.Equal(t, []any{map[string]any{"role": "tool", "tool_call_id": "result_0", "content": text}}, payload["messages"])
+		}
+	}
 }
 
 func TestCompactorReminder(t *testing.T) {
