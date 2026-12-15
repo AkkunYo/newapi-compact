@@ -5,9 +5,9 @@ export const meta = {
   apiVersion: 1,
   key: "akkunyo-compact",
   name: {en: "Auto Compact", zh: "自动压缩"},
-  version: "0.4.2",
+  version: "0.5.0",
   author: {name: "AkkunYo"},
-  description: {en: "Local Responses history compaction for all requests or selected channels", zh: "本地自动压缩 Responses 历史，支持全局启用或指定渠道绑定"},
+  description: {en: "Compact Responses history by rounds or text length and shorten long tool results", zh: "按轮数或文本长度压缩 Responses 历史，可单独精简过长的工具输出"},
   configSchema: {
     type: "object",
     properties: {
@@ -18,6 +18,28 @@ export const meta = {
       autoCompact: {
         type: "boolean", default: true,
         title: {en: "Automatically condense older history", zh: "自动压缩较早的对话历史"},
+      },
+      charLimit: {
+        type: "integer", minimum: 0, maximum: 10000000, default: 160000, unit: "character",
+        title: {en: "History text threshold (0 disables)", zh: "历史文本压缩阈值（0 关闭）"},
+      },
+      keepRecent: {
+        type: "integer", minimum: 1, maximum: 80, default: 24,
+        title: {en: "Recent input items to keep when merging history", zh: "合并历史时保留的近期条目数"},
+      },
+      toolMinChars: {
+        type: "integer", minimum: 0, maximum: 10000000, default: 16000, unit: "character",
+        title: {en: "Tool text threshold (0 disables)", zh: "单段工具文本压缩阈值（0 关闭）"},
+      },
+      retainPercent: {
+        type: "integer", minimum: 10, maximum: 90, default: 50,
+        title: {en: "Tool text retention target (%)", zh: "工具文本目标保留比例（%）"},
+      },
+      headroomUrl: {
+        type: "string", format: "url", default: "",
+        title: {en: "Optional Headroom /v1/compress URL", zh: "可选 Headroom /v1/compress 地址"},
+        description: {en: "Leave blank for local processing. Eligible old tool text will be sent to this service.",
+          zh: "留空时仅本地处理。填写后会把符合条件的旧工具文本发送到该服务。"},
       },
     },
   },
@@ -138,7 +160,7 @@ function digest(rows, role) {
   return {role, content: "较早历史摘录（按原角色，可能省略细节）\n" + selected.join("\n")};
 }
 
-function compactHistory(input, limit) {
+function historyWindow(input) {
   // Leave native checkpoints and the current task intact, including tool-only continuations.
   let start = 0;
   let firstUser = -1;
@@ -151,6 +173,7 @@ function compactHistory(input, limit) {
     if (item.type === "compaction") {
       start = i + 1;
       firstUser = -1;
+      latestUser = -1;
     }
     if (item.role === "user") {
       if (firstUser < 0) firstUser = i;
@@ -159,7 +182,12 @@ function compactHistory(input, limit) {
     if (item.type === "item_reference" && item.id) protectedIds.add(item.id);
     if (item.call_id) occurrences.set(item.call_id, (occurrences.get(item.call_id) || 0) + 1);
   }
-  const end = input.length - Math.min(24, Math.max(1, Math.floor(limit / 3)));
+  return {start, firstUser, latestUser, protectedIds, occurrences};
+}
+
+function compactHistory(input, window, keep) {
+  const {start, firstUser, latestUser, protectedIds, occurrences} = window;
+  const end = input.length - keep;
   if (end <= start) return null;
   const output = input.slice(0, start);
   let block = new Map();
@@ -213,7 +241,158 @@ function compactHistory(input, limit) {
   }
   flush(end);
   for (let i = end; i < input.length; i++) output.push(input[i]);
-  return countRound(output) < limit ? output : null;
+  return output.length < input.length ? output : null;
+}
+
+function textLength(value) {
+  if (typeof value === "string") return value.length;
+  if (!Array.isArray(value)) return 0;
+  let size = 0;
+  for (const part of value) {
+    if (part && typeof part.text === "string") size += part.text.length;
+  }
+  return size;
+}
+
+function historyChars(input, start) {
+  let size = 0;
+  for (let i = start; i < input.length; i++) {
+    const item = input[i];
+    if (!item) continue;
+    if (item.role === "user" || item.role === "assistant") size += textLength(item.content);
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      size += textLength(item.output);
+    }
+  }
+  return size;
+}
+
+const toolMarker = "[auto-compact]";
+
+// Only complete tool batches before the latest user message are eligible.
+function toolFields(input, window, minChars) {
+  const fields = [];
+  const {start, latestUser, protectedIds, occurrences} = window;
+  function select(index, part, text) {
+    if (text.length >= minChars && text.length >= 64 && !text.includes(toolMarker)) {
+      fields.push({index, part, text});
+    }
+  }
+  for (let i = start; i < latestUser;) {
+    const item = input[i];
+    if (!item || (item.type !== "function_call" && item.type !== "custom_tool_call")) {
+      i++;
+      continue;
+    }
+    const batch = closedTools(input, i, latestUser, protectedIds, occurrences);
+    if (!batch) {
+      do { i++; } while (i < latestUser && input[i] &&
+        (input[i].type === "function_call" || input[i].type === "custom_tool_call"));
+      continue;
+    }
+    for (let j = i + batch.names.length; j < batch.end; j++) {
+      const output = input[j].output;
+      if (typeof output === "string") select(j, -1, output);
+      else output.forEach((part, k) => select(j, k, part.text));
+    }
+    i = batch.end;
+  }
+  return fields;
+}
+
+function headroom(ctx, url, fields, ratio) {
+  // The host permits network access at ingress only. Keep one bounded batch.
+  if (!url || ctx.stage !== "ingress" || fields.length > 128) return null;
+  let length = 0;
+  for (const field of fields) length += field.text.length;
+  if (length > 250000) return null;
+  const messages = fields.map((field, i) => ({
+    role: "tool", tool_call_id: "result_" + i, content: field.text,
+  }));
+  try {
+    const response = utils.fetch({
+      url, method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({model: ctx.model, messages, config: {
+        mode: "lossy_inline", target_ratio: ratio, protect_recent: 0, compress_user_messages: false,
+      }}),
+    });
+    const result = response.body;
+    if (response.status !== 200 || !result || result.compression_skipped ||
+        (result.ccr_hashes && result.ccr_hashes.length) ||
+        !Array.isArray(result.messages) || result.messages.length !== messages.length) return null;
+    for (let i = 0; i < messages.length; i++) {
+      const msg = result.messages[i];
+      if (!msg || msg.role !== "tool" || msg.tool_call_id !== messages[i].tool_call_id ||
+          typeof msg.content !== "string" || !msg.content.trim() || msg.content.includes("[headroom:")) return null;
+    }
+    return result.messages;
+  } catch {
+    return null;
+  }
+}
+
+function shortenTools(ctx, input, window, config) {
+  const minChars = config.toolMinChars ?? 16000;
+  if (!minChars) return input;
+  const fields = toolFields(input, window, minChars);
+  if (!fields.length) return input;
+  const ratio = (config.retainPercent ?? 50) / 100;
+  const remote = headroom(ctx, config.headroomUrl, fields, ratio);
+  const output = input.slice();
+  for (let i = 0; i < fields.length; i++) {
+    const {index, part, text} = fields[i];
+    const budget = Math.max(48, Math.floor(text.length * ratio));
+    const marker = "\n" + toolMarker + "\n";
+    const excerpt = remote && remote[i].content;
+    let short;
+    if (excerpt && excerpt.length + marker.length <= budget) {
+      short = toolMarker + "\n" + excerpt;
+    } else {
+      const available = budget - marker.length;
+      const head = Math.floor(available / 2);
+      short = text.slice(0, head).replace(/[\uD800-\uDBFF]$/, "") + marker +
+        text.slice(head - available).replace(/^[\uDC00-\uDFFF]/, "");
+    }
+    const item = input[index];
+    if (part < 0) {
+      output[index] = {...item, output: short};
+    } else {
+      if (output[index] === item) output[index] = {...item, output: item.output.slice()};
+      output[index].output[part] = {...item.output[part], text: short};
+    }
+  }
+  return output;
+}
+
+function applyCompaction(ctx, input, config, round, limit) {
+  const window = historyWindow(input);
+  const before = historyChars(input, window.start);
+  const charLimit = config.charLimit ?? 160000;
+  let output = input;
+  if (round >= limit || (charLimit > 0 && before >= charLimit)) {
+    const keep = config.keepRecent ?? 24;
+    const merged = compactHistory(input, window, keep);
+    if (round >= limit) {
+      if (!merged || countRound(merged) >= limit) return null;
+      output = merged;
+    } else if (merged && historyChars(merged, window.start) < before) {
+      output = merged;
+    }
+  }
+  output = shortenTools(ctx, output, output === input ? window : historyWindow(output), config);
+  if (output === input) return {action: "continue"};
+  const after = historyChars(output, window.start);
+  const saved = before ? Math.round((before - after) * 100 / before) : 0;
+  const items = input.length + " → " + output.length;
+  const chars = before + " → " + after;
+  return {
+    action: "continue",
+    notice: {
+      zh: "自动压缩 · 条目 " + items + "，文本字符 " + chars + "，减少 " + saved + "%",
+      en: "Auto Compact · items " + items + ", text characters " + chars + ", reduction " + saved + "%",
+    },
+    effects: [{type: "json.patch", ops: [{op: "replace", path: "/input", value: output}]}],
+  };
 }
 
 export function ingress(ctx, req) {
@@ -226,14 +405,13 @@ export function ingress(ctx, req) {
     return {action: "continue"};
   }
   const round = countRound(body.input);
-  const limit = ctx.config && ctx.config.roundLimit || 95;
-  if (round < limit) return {action: "continue"};
-  if (!ctx.config || ctx.config.autoCompact !== false) {
-    const input = compactHistory(body.input, limit);
-    if (input) return {action: "continue", effects: [
-      {type: "json.patch", ops: [{op: "replace", path: "/input", value: input}]},
-    ]};
+  const config = ctx.config || {};
+  const limit = config.roundLimit || 95;
+  if (config.autoCompact !== false) {
+    const result = applyCompaction(ctx, body.input, config, round, limit);
+    if (result) return result;
   }
+  if (round < limit) return {action: "continue"};
   return {
     action: "reject", code: "context_length_exceeded",
     message: "当前请求预计第 " + round + " 轮，已达到 " + limit +
