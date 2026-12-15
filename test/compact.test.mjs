@@ -133,3 +133,17 @@ test("round guard still runs when text options are off and handles historic tool
   assert.equal(run(Array(105).fill(user([{type: "input_image"}]))).action, "reject");
   assert.equal(run([...input, user("You are performing a CONTEXT CHECKPOINT COMPACTION.")]).effects, undefined);
 });
+
+test("older low round limits still make room for an answer with default retention", () => {
+  const input = [user("first")];
+  for (let i = 1; i < 10; i++) input.push(answer("answer " + i), user("next " + i));
+  const out = patched(run(input, {roundLimit: 10}));
+  assert.deepEqual(out.slice(-3), input.slice(-3));
+  assert.equal(run(out, {roundLimit: 10}).effects, undefined);
+});
+
+test("a size-only trigger leaves the tool chain after the latest request intact", () => {
+  const input = [user("first"), answer("a".repeat(5000)), user("run the tool"),
+    ...history().slice(1, 3), ...history().slice(1, 3).map(item => ({...item, call_id: "other"}))];
+  assert.equal(run(input, {charLimit: 1000, keepRecent: 1}).effects, undefined);
+});
